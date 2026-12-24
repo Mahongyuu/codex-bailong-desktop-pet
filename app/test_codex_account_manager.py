@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from codex_account_manager import (
     CodexAccountManager,
+    ISOLATED_AUTH_FLAGS,
     decode_jwt_payload,
     extract_account_metadata
 )
@@ -24,6 +25,16 @@ def make_dummy_jwt(payload: dict) -> str:
     claims = base64.urlsafe_b64encode(json.dumps(payload).encode('utf-8')).rstrip(b'=').decode('ascii')
     sig = base64.urlsafe_b64encode(b'dummysignaturebytes').rstrip(b'=').decode('ascii')
     return f"{header}.{claims}.{sig}"
+
+def fake_probe(auth_dict, windows=None, refreshed=False):
+    """A validated official probe result without spawning the real Codex CLI."""
+    return {
+        'auth': auth_dict,
+        'refreshed': refreshed,
+        'meta': extract_account_metadata(auth_dict),
+        'account': {'email': extract_account_metadata(auth_dict).get('email')},
+        'windows': windows or [],
+    }
 
 class TestCodexAccountManager(unittest.TestCase):
     def setUp(self):
@@ -80,7 +91,18 @@ class TestCodexAccountManager(unittest.TestCase):
             'last_refresh': '2026-11-23T00:00:00Z'
         }
 
+        self.probe_patch = patch.object(CodexAccountManager, 'validate_account_tokens',
+                                        side_effect=lambda auth, timeout=15: fake_probe(auth))
+        self.probe_patch.start()
+        self.live_quota_patch = patch('quota.read_quota', return_value={
+            'rateLimits': {'primary': {'usedPercent': 20, 'windowDurationMins': 300},
+                           'secondary': {'usedPercent': 40, 'windowDurationMins': 10080}}
+        })
+        self.live_quota_patch.start()
+
     def tearDown(self):
+        self.live_quota_patch.stop()
+        self.probe_patch.stop()
         shutil.rmtree(self.test_dir, ignore_errors=True)
 
     def test_jwt_decode(self):
@@ -139,6 +161,75 @@ class TestCodexAccountManager(unittest.TestCase):
 
         # Check backup exists
         self.assertTrue((self.codex_home / 'auth.json.bak').exists())
+
+    def test_switch_rejects_expired_credentials_without_touching_live_login(self):
+        auth_file = self.codex_home / 'auth.json'
+        auth_file.write_text(json.dumps(self.account_a_tokens), encoding='utf-8')
+        mgr = CodexAccountManager(self.codex_home, self.vault_file)
+        mgr.import_current_account(alias='Alpha')
+        stale = self.account_b_tokens.copy()
+        stale['tokens'] = dict(self.account_b_tokens['tokens'], refresh_token='rt_dead')
+        mgr._accounts['acc-beta-222'] = {
+            'id': 'acc-beta-222', 'account_id': 'acc-beta-222',
+            'email': 'user_b@company.com', 'alias': 'Beta',
+            'tokens_cipher': vault_encrypt(json.dumps(stale), self.vault_file.parent),
+        }
+        before = auth_file.read_text(encoding='utf-8')
+        with patch.object(CodexAccountManager, 'validate_account_tokens',
+                          side_effect=OSError('账户凭据已过期或失效，请重新登录该账户。')):
+            with patch('desktop_services.stop_codex_desktop') as stop_mock:
+                with self.assertRaises(OSError):
+                    mgr.switch_account('acc-beta-222', restart_codex=True)
+                stop_mock.assert_not_called()
+        self.assertEqual(auth_file.read_text(encoding='utf-8'), before)
+        self.assertEqual(mgr.get_active_account_id(), 'acc-alpha-111')
+
+    def test_switch_stops_codex_before_writing_and_persists_refreshed_tokens(self):
+        auth_file = self.codex_home / 'auth.json'
+        auth_file.write_text(json.dumps(self.account_a_tokens), encoding='utf-8')
+        mgr = CodexAccountManager(self.codex_home, self.vault_file)
+        mgr.import_current_account(alias='Alpha')
+        mgr._accounts['acc-beta-222'] = {
+            'id': 'acc-beta-222', 'account_id': 'acc-beta-222',
+            'email': 'user_b@company.com', 'alias': 'Beta',
+            'tokens_cipher': vault_encrypt(json.dumps(self.account_b_tokens), self.vault_file.parent),
+        }
+        refreshed_b = dict(self.account_b_tokens, last_refresh='2026-12-24T00:00:00Z')
+        events = []
+        def stop(): events.append('stop')
+        def start(): events.append('start')
+        with patch.object(CodexAccountManager, 'validate_account_tokens',
+                          side_effect=lambda auth, timeout=15: fake_probe(refreshed_b, refreshed=True)):
+            with patch('desktop_services.stop_codex_desktop', side_effect=stop):
+                with patch('desktop_services.start_codex_desktop', side_effect=start):
+                    mgr.switch_account('acc-beta-222', restart_codex=True)
+        self.assertEqual(events, ['stop', 'start'])
+        self.assertEqual(json.loads(auth_file.read_text(encoding='utf-8'))['last_refresh'],
+                         refreshed_b['last_refresh'])
+        self.assertEqual(mgr.get_account_tokens('acc-beta-222')['last_refresh'],
+                         refreshed_b['last_refresh'])
+
+    def test_sync_live_account_and_refresh_all_never_use_stale_http_refresh(self):
+        auth_file = self.codex_home / 'auth.json'
+        auth_file.write_text(json.dumps(self.account_a_tokens), encoding='utf-8')
+        mgr = CodexAccountManager(self.codex_home, self.vault_file)
+        with patch('codex_account_manager.http_refresh_token') as http_mock:
+            with patch('quota.read_quota', return_value={
+                    'rateLimits': {'primary': {'usedPercent': 20, 'windowDurationMins': 300}}}):
+                live = mgr.sync_live_account()
+                self.assertEqual(live['email'], 'user_a@example.com')
+                results = mgr.refresh_all_accounts(force=True)
+            http_mock.assert_not_called()
+        self.assertEqual(results['acc-alpha-111']['quota'], 'ok')
+        self.assertEqual(results['acc-alpha-111']['token'], 'synced')
+        stored = mgr.get_account_tokens('acc-alpha-111')
+        self.assertEqual(stored['tokens']['refresh_token'], 'rt_alpha_token_123')
+
+    def test_isolated_command_disables_keyring_secret_storage(self):
+        with patch('codex_connection.cli_command', side_effect=lambda exe, *args: [exe, *args]) as cli:
+            command = CodexAccountManager._isolated_command('/bin/codex', 'app-server')
+        cli.assert_called_once_with('/bin/codex', *ISOLATED_AUTH_FLAGS, 'app-server')
+        self.assertEqual(command, ['/bin/codex', '-c', 'features.secret_auth_storage=false', 'app-server'])
 
     def test_delete_prevented_for_active(self):
         auth_file = self.codex_home / 'auth.json'

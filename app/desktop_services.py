@@ -292,27 +292,78 @@ def open_codex(session=None):
         pass
     raise OSError('未找到 Codex 安装，请先从开始菜单打开一次')
 
-def restart_codex_desktop():
-    """Gracefully terminate running Codex desktop process and relaunch it.
-    Supports Windows (packaged app / desktop exe) and macOS."""
-    import psutil, time, os, sys, subprocess
+def _mac_codex_apps():
+    """Installed Codex desktop app candidates, in preference order."""
+    names = [name for name in ('ChatGPT', 'Codex') if Path('/Applications', name + '.app').is_dir()]
+    return names or ['ChatGPT', 'Codex']
 
-    if sys.platform == 'darwin':
-        for app_name in ('ChatGPT', 'Codex'):
-            try:
-                subprocess.run(['osascript', '-e', f'quit app "{app_name}"'], timeout=2)
-            except Exception:
-                pass
-        time.sleep(1.0)
-        for app_name in ('ChatGPT', 'Codex'):
-            res = subprocess.run(['open', '-a', app_name], capture_output=True)
-            if res.returncode == 0:
-                return True
+
+def _mac_codex_pids():
+    try:
+        import psutil
+        pids = set()
+        for p in psutil.process_iter(['pid', 'exe']):
+            exe = (p.info['exe'] or '').lower()
+            if '/applications/chatgpt.app/' in exe or '/applications/codex.app/' in exe:
+                pids.add(p.info['pid'])
+        return pids
+    except Exception:
+        return set()
+
+
+def _mac_running_codex_apps():
+    apps = set()
+    try:
+        for app in ('ChatGPT', 'Codex'):
+            res = subprocess.run(['pgrep', '-ix', app], capture_output=True, text=True, timeout=2)
+            if res.returncode == 0 and res.stdout.strip():
+                apps.add(app)
+    except Exception:
+        pass
+    if _mac_codex_pids():
         try:
-            subprocess.run(['open', 'codex://'], timeout=5)
+            for name in ('ChatGPT', 'Codex'):
+                res = subprocess.run(['pgrep', '-fl', '/Applications/' + name + '.app/'],
+                                     capture_output=True, text=True, timeout=2)
+                if res.returncode == 0 and res.stdout.strip():
+                    apps.add(name)
         except Exception:
             pass
-        return True
+    return apps
+
+
+def stop_codex_desktop(timeout: float = 8.0):
+    """Terminate Codex desktop and its app-server children; return the app to relaunch."""
+    import psutil, time, os, sys, subprocess, signal
+
+    if sys.platform == 'darwin':
+        running = _mac_running_codex_apps()
+        for app_name in ('ChatGPT', 'Codex'):
+            if app_name not in running:
+                continue
+            try:
+                subprocess.run(['osascript', '-e', f'quit app "{app_name}"'], timeout=3, capture_output=True)
+            except Exception:
+                pass
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if not _mac_codex_pids() and not _mac_running_codex_apps():
+                return next(iter(running)) if running else None
+            time.sleep(0.2)
+        for pid in _mac_codex_pids():
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except OSError:
+                pass
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline and _mac_codex_pids():
+            time.sleep(0.2)
+        for pid in _mac_codex_pids():
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
+        return next(iter(running)) if running else None
 
     # Windows: scan and terminate existing Codex / ChatGPT GUI processes
     targets = []
@@ -332,7 +383,9 @@ def restart_codex_desktop():
             pass
 
     if targets:
-        time.sleep(1.2)
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline and any(p.is_running() for p in targets):
+            time.sleep(0.2)
         for p in targets:
             try:
                 if p.is_running():
@@ -340,6 +393,29 @@ def restart_codex_desktop():
             except Exception:
                 pass
         time.sleep(0.5)
+    return None
+
+
+def start_codex_desktop(prefer=None):
+    """Relaunch the Codex desktop app that was previously running."""
+    import os, sys, subprocess
+    if sys.platform == 'darwin':
+        candidates = []
+        for name in (prefer, *_mac_codex_apps(), 'ChatGPT', 'Codex'):
+            if isinstance(name, str) and name not in candidates:
+                candidates.append(name)
+        for app_name in candidates:
+            try:
+                res = subprocess.run(['open', '-a', app_name], capture_output=True, timeout=5)
+                if res.returncode == 0:
+                    return True
+            except Exception:
+                pass
+        try:
+            subprocess.run(['open', 'codex://'], timeout=5)
+        except Exception:
+            pass
+        return True
 
     try:
         open_codex()
@@ -349,4 +425,10 @@ def restart_codex_desktop():
         except Exception:
             pass
     return True
+
+
+def restart_codex_desktop(timeout: float = 8.0):
+    """Gracefully terminate running Codex desktop processes and relaunch the same app."""
+    prefer = stop_codex_desktop(timeout=timeout)
+    return start_codex_desktop(prefer=prefer)
 

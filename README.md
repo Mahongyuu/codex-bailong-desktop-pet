@@ -4,19 +4,19 @@
 
 **[Windows 首次安装](https://github.com/Mahongyuu/codex-bailong-desktop-pet/releases/download/v1.10.0/bailong-desktop-pet-codex-multi-account.zip)** | **[程序更新](https://github.com/Mahongyuu/codex-bailong-desktop-pet/releases/latest)** | [Linux 预览版](#linux--niri--kde) | [macOS 社区版](#macos)
 
-Windows 当前公开版 **v1.10.0**。新增 Codex 多账户一键切换、独立物理凭据隔离、直接拉起登录授权及额度测算保活。已有用户可在“设置 → 维护 → 软件更新”升级。升级保留设置、统计和已下载素材。
+Windows 当前公开版 **v1.12.2**。修复新版 Codex 切号掉登陆，凭据改为随官方通道同步保活；macOS 支持选择浏览器登录与更新代理。已有用户可在“设置 → 维护 → 软件更新”升级。升级保留设置、统计和已下载素材。
 
 ![白龙桌宠封面](docs/media/cover.png)
 
 ## 最近更新
 
-### v1.10.0
+### v1.12.2
 
-- **Codex 多账户管理**　气泡卡片新增「账户」专栏，支持托管多个 Codex / ChatGPT 账户凭证，凭证由系统本地安全加密物理隔离，支持一键秒级切换。
-- **登录与同步重启**　「新增账户」直接拉起系统默认浏览器进入官方 OAuth 授权页，授权完成后自动捕获凭据；切换账户时同步平滑重启 Codex，让新账户凭据立即可用。
-- **独立额度与有效期**　每个账户均支持独立沙箱测算 5 小时与周额度并展示重置倒计时；卡片精确展示凭证剩余天数与到期时间戳，支持一键全部刷新与单户定向刷新。
+- **修复切号掉登陆**　新版 Codex 改用系统安全凭据存储并轮换刷新令牌，旧版切号会覆盖本机有效登录；现在切换前先用官方通道校验凭据，失败就拒绝切换并保留当前登录。
+- **凭据自动同步与保活**　定时巡检改为随官方通道同步当前有效凭据与额度，不再使用失效的旧刷新令牌强制续期。
+- **新增账户与 macOS 改进**　新增账户可选用隔离官方登录并入库前验活，支持选择本机浏览器与更新代理；切换时先完整退出 Codex 再写入并重新打开原应用。
 
-[查看 v1.10.0 完整更新与下载](https://github.com/Mahongyuu/codex-bailong-desktop-pet/releases/tag/v1.10.0)
+[查看 v1.12.2 完整更新与下载](https://github.com/Mahongyuu/codex-bailong-desktop-pet/releases/tag/v1.12.2)
 
 ## 主要功能
 

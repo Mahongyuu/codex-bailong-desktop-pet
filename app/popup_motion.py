@@ -1,4 +1,5 @@
 """Paint popup motion within its final geometry, including native menus."""
+import sys
 from PySide6.QtCore import Qt,QPoint,QPointF,QRectF,QSize,QVariantAnimation,QEasingCurve
 from PySide6.QtGui import QCursor,QPainter,QPainterPath
 from PySide6.QtWidgets import QApplication,QGraphicsEffect,QMenu

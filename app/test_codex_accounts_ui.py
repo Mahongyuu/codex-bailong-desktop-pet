@@ -1,10 +1,15 @@
+import json
+import shutil
+import tempfile
 import time
 import unittest
+from pathlib import Path
+from unittest.mock import patch
 from PySide6.QtWidgets import QApplication, QPushButton, QLabel, QProgressBar, QFrame
 from PySide6.QtCore import Qt
 
 from codex_accounts_ui import AccountCard, CodexAccountsPane
-from codex_account_manager import CodexAccountManager
+from codex_account_manager import CodexAccountManager, ISOLATED_AUTH_FLAGS
 
 app = QApplication.instance() or QApplication([])
 
@@ -122,6 +127,42 @@ class TestCodexAccountsUI(unittest.TestCase):
         dividers = [w for w in pane.card_container.findChildren(QFrame) if w.objectName() == 'card_divider']
         self.assertEqual(len(dividers), 1)
         self.assertEqual(dividers[0].height(), 1)
+
+    def test_login_new_direct_isolated_and_validated(self):
+        root = Path(tempfile.mkdtemp(prefix='test_accounts_ui_'))
+        try:
+            mgr = CodexAccountManager(root / '.codex', root / 'accounts.vault.json')
+            pane = CodexAccountsPane(mgr)
+            auth = {
+                'auth_mode': 'chatgpt',
+                'tokens': {'access_token': 'a.b.c', 'refresh_token': 'rt', 'account_id': 'acc-new'},
+            }
+            validated = dict(auth, last_refresh='2026-12-24T00:00:00Z')
+            commands = []
+
+            def fake_run(cmd, env=None, creationflags=0, timeout=None):
+                commands.append(cmd)
+                (Path(env['CODEX_HOME']) / 'auth.json').write_text(json.dumps(auth), encoding='utf-8')
+                return type('Done', (), {'returncode': 0})()
+
+            with patch('codex_accounts_ui.subprocess.run', side_effect=fake_run), \
+                 patch('codex_connection.find_executable', return_value='/bin/codex'), \
+                 patch('codex_connection.child_environment', return_value={}), \
+                 patch('codex_connection.cli_command', side_effect=lambda exe, *args: [exe, *args]), \
+                 patch.object(mgr, 'query_account_quota', return_value=[]), \
+                 patch.object(mgr, 'validate_account_tokens', return_value={
+                     'auth': validated, 'refreshed': True, 'meta': {}, 'account': {}, 'windows': []
+                 }) as probe:
+                pane.login_new_direct()
+                worker = pane.active_worker
+                self.assertTrue(worker.wait(5000))
+                QApplication.processEvents()
+            self.assertEqual(commands, [['/bin/codex', *ISOLATED_AUTH_FLAGS, 'login']])
+            probe.assert_called_once()
+            self.assertEqual(len(mgr.list_accounts()), 1)
+            self.assertEqual(mgr.get_account_tokens('acc-new')['last_refresh'], '2026-12-24T00:00:00Z')
+        finally:
+            shutil.rmtree(root, ignore_errors=True)
 
 
 if __name__ == '__main__':

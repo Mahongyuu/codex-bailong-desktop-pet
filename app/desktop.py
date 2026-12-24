@@ -144,9 +144,13 @@ class DesktopPet(EnhancedPet):
         self._refresh_tray_icon()
         self._account_manager=None
         if monitor:
+            import threading
             self._account_refresh_timer=QTimer(self)
             self._account_refresh_timer.setInterval(7200000)
-            self._account_refresh_timer.timeout.connect(lambda:self.account_manager.refresh_all_accounts())
+            def sync_accounts():
+                try:self.account_manager.refresh_all_accounts()
+                except Exception:pass
+            self._account_refresh_timer.timeout.connect(lambda:threading.Thread(target=sync_accounts,daemon=True,name='BailongAccountSync').start())
             self._account_refresh_timer.start()
         self.tray.activated.disconnect()
         self.tray.activated.connect(lambda reason:self.recover() if reason in (QSystemTrayIcon.ActivationReason.Trigger,QSystemTrayIcon.ActivationReason.DoubleClick) else None)
@@ -1229,7 +1233,7 @@ class DesktopPet(EnhancedPet):
 
     def switch_codex_account(self,account_id):
         try:
-            self.account_manager.switch_account(account_id)
+            self.account_manager.switch_account(account_id,restart_codex=True)
             acc=self.account_manager.get_account(account_id)
             alias=acc.get('alias') if acc else account_id
             self.say(f'已切换至 Codex 账户：{alias}',4000)

@@ -664,19 +664,25 @@ class CodexAccountsPane(QWidget):
         def worker_fn():
             exe = find_executable()
             env = child_environment()
+            from codex_account_manager import ISOLATED_AUTH_FLAGS
             with tempfile.TemporaryDirectory(prefix='bailong_new_login_') as temp_dir:
                 env['CODEX_HOME'] = temp_dir
                 if browser is None:
+                    # Keep the isolated login file-backed so credentials land in
+                    # temp auth.json instead of the desktop app's OS keyring store.
                     flags = subprocess.CREATE_NO_WINDOW if sys.platform == 'win32' else 0
-                    subprocess.run(cli_command(exe, 'login'), env=env, creationflags=flags, timeout=240)
+                    subprocess.run(cli_command(exe, *ISOLATED_AUTH_FLAGS, 'login'),
+                                   env=env, creationflags=flags, timeout=240)
                 else:
                     from codex_browser_login import login_with_browser
-                    cmd = cli_command(exe, 'app-server', '-c', 'cli_auth_credentials_store="file"')
+                    cmd = cli_command(exe, *ISOLATED_AUTH_FLAGS, 'app-server',
+                                      '-c', 'cli_auth_credentials_store="file"')
                     login_with_browser(cmd, env, browser)
                 target = Path(temp_dir) / 'auth.json'
                 if not target.is_file():
                     raise OSError('未检测到 Codex 浏览器授权凭据。')
-                return json.loads(target.read_text(encoding='utf-8'))
+                auth_data = json.loads(target.read_text(encoding='utf-8'))
+                return self.manager.validate_account_tokens(auth_data)['auth']
 
         worker = AccountWorker(worker_fn, parent=self)
         self.active_worker = worker
